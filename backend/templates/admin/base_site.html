@@ -1,0 +1,21 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'tickets/admin.css' %}">
+{% endblock %}
+
+{% block branding %}
+  <div class="wcsd-admin-brand">
+    <span class="wcsd-admin-mark">W</span>
+    <span>
+      <strong>WCSD IT Help Desk</strong>
+      <small>Administration</small>
+    </span>
+  </div>
+{% endblock %}
+
+{% block nav-global %}
+  <a class="wcsd-portal-link" href="/">Back to technician portal</a>
+{% endblock %}

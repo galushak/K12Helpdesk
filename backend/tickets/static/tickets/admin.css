@@ -1,0 +1,133 @@
+:root,
+html[data-theme="light"] {
+  --primary: #08715f;
+  --secondary: #12384d;
+  --accent: #f6b72b;
+  --header-bg: #12384d;
+  --header-color: #fff;
+  --breadcrumbs-bg: #0d6d5d;
+  --breadcrumbs-fg: #fff;
+  --link-fg: #08715f;
+  --link-hover-color: #064f44;
+  --button-bg: #08715f;
+  --button-hover-bg: #064f44;
+}
+
+#header {
+  min-height: 66px;
+  padding: 0 28px;
+  box-shadow: 0 3px 14px rgb(11 41 57 / 18%);
+}
+
+#branding h1 {
+  margin: 0;
+}
+
+.wcsd-admin-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: white;
+}
+
+.wcsd-admin-mark {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 2px solid white;
+  border-radius: 8px;
+  color: #12384d;
+  background: #f6b72b;
+  font-family: Georgia, serif;
+  font-size: 28px;
+  font-weight: 900;
+  transform: skew(-4deg);
+}
+
+.wcsd-admin-brand strong,
+.wcsd-admin-brand small {
+  display: block;
+}
+
+.wcsd-admin-brand strong {
+  font-size: 18px;
+}
+
+.wcsd-admin-brand small {
+  margin-top: 2px;
+  color: #c9dbe3;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.wcsd-portal-link {
+  padding: 9px 12px;
+  border: 1px solid rgb(255 255 255 / 28%);
+  border-radius: 7px;
+  color: white !important;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#content {
+  padding: 28px;
+}
+
+.module,
+.inline-group {
+  overflow: hidden;
+  border: 1px solid #d6e0e3;
+  border-radius: 10px;
+  box-shadow: 0 3px 12px rgb(20 54 71 / 6%);
+}
+
+.module h2,
+.module caption,
+.inline-group h2 {
+  background: #12384d;
+}
+
+div.breadcrumbs {
+  padding: 12px 28px;
+}
+
+.wcsd-status-module h2 {
+  margin: 0;
+  padding: 11px 13px;
+}
+
+.wcsd-status-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+}
+
+.wcsd-status-body strong,
+.wcsd-status-body small {
+  display: block;
+}
+
+.wcsd-status-body small {
+  margin-top: 4px;
+  color: #65727a;
+  line-height: 1.4;
+}
+
+.wcsd-status-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: #c37b18;
+  box-shadow: 0 0 0 4px rgb(195 123 24 / 14%);
+}
+
+.wcsd-status-dot.ready {
+  background: #08715f;
+  box-shadow: 0 0 0 4px rgb(8 113 95 / 14%);
+}

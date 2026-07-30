@@ -1,0 +1,37 @@
+{% extends "admin/index.html" %}
+
+{% block sidebar %}
+  <div id="content-related">
+    <div class="module wcsd-status-module">
+      <h2>Email delivery</h2>
+      <div class="wcsd-status-body">
+        {% if helpdesk_mail.enabled %}
+          <span class="wcsd-status-dot ready"></span>
+          <div>
+            <strong>Ready</strong>
+            <small>{{ helpdesk_mail.from_email }} · Inbox replies {% if helpdesk_mail.inbound_enabled %}enabled{% else %}disabled{% endif %}</small>
+          </div>
+        {% else %}
+          <span class="wcsd-status-dot"></span>
+          <div><strong>Not configured</strong><small>Banners work; outbound ticket and alert email is disabled.</small></div>
+        {% endif %}
+      </div>
+    </div>
+    <div class="module wcsd-status-module">
+      <h2>Request form setup</h2>
+      <ul class="actionlist">
+        <li><a href="{% url 'admin:tickets_building_changelist' %}">Buildings</a></li>
+        <li><a href="{% url 'admin:tickets_issuetype_changelist' %}">Issue types, details, and devices</a></li>
+      </ul>
+    </div>
+    <div class="module wcsd-status-module">
+      <h2>Other settings</h2>
+      <ul class="actionlist">
+        <li><a href="/">Return to technician workspace</a></li>
+        <li><a href="/admin/tickets/mailconfiguration/">Email configuration</a></li>
+        <li><a href="/admin/tickets/servicealert/">Service alert history</a></li>
+        <li><a href="/admin/auth/user/">Requester and technician accounts</a></li>
+      </ul>
+    </div>
+  </div>
+{% endblock %}
