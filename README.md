@@ -1,16 +1,16 @@
-# K12 Help Desk V1
+# K12 Help Desk V1.1
 
 A self-hosted help desk for K-12 technology teams. The application uses a Django/PostgreSQL backend, three separately exposed portal origins, local accounts, configurable Gmail delivery, and role-based access.
 
-## V1 highlights
+## V1.1 highlights
 
 - Staff portal with email-verified requester accounts, remembered building/room, ticket history, replies, and attachments
 - Guest portal for infrequent unauthenticated requests with private ticket links and rate limiting
-- Technician portal with queues, assignments, statuses, public replies, internal notes, service alerts, and attachment handling
+- Technician portal with queues, per-technician unread-message indicators, assignments, statuses, public replies, internal notes, service alerts, and attachment handling
 - Searchable **submit on behalf of** workflow restricted by security group
 - Filtered aggregate reports with CSV export and no requester details
-- Gmail SMTP or Workspace relay for confirmations, replies, status changes, assignments, and service alerts
-- Optional Gmail IMAP worker that imports valid requester email replies into ticket conversations
+- Gmail SMTP or Workspace relay for confirmations, threaded replies, status changes, assignments, new-ticket technician alerts, and service alerts
+- Optional Gmail IMAP worker that imports valid requester and assigned-technician email replies into ticket conversations while removing quoted Gmail history
 - Administration-managed buildings, issue types/details, conditional device choices, users, groups, alerts, and mail configuration
 
 ## Quick start

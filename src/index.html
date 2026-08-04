@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#133248" />
     <title>WCSD IT Help Desk Prototype</title>
     <script src="portal-config.js"></script>
-    <link rel="stylesheet" href="styles.css?v=20260730-8" />
+    <link rel="stylesheet" href="styles.css?v=20260804-1" />
   </head>
   <body>
     <header class="topbar">
@@ -289,6 +289,7 @@
           <div class="sidebar-heading"><span>Queues</span><span class="live-indicator">Live</span></div>
           <nav id="queue-filters" aria-label="Ticket queues">
             <button class="queue-button active" type="button" data-filter="unassigned"><span>Unassigned</span><b id="count-unassigned">0</b></button>
+            <button class="queue-button" type="button" data-filter="messages"><span>New messages</span><b id="count-messages">0</b></button>
             <button class="queue-button" type="button" data-filter="mine"><span>My tickets</span><b id="count-mine">0</b></button>
             <button class="queue-button" type="button" data-filter="attention"><span>Needs attention</span><b id="count-attention">0</b></button>
             <button class="queue-button" type="button" data-filter="waiting"><span>Waiting</span><b id="count-waiting">0</b></button>
@@ -507,6 +508,6 @@
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="app.js?v=20260730-8"></script>
+    <script src="app.js?v=20260804-1"></script>
   </body>
 </html>

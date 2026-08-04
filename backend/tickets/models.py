@@ -89,6 +89,8 @@ class Ticket(models.Model):
     confirmation_email_status = models.CharField(max_length=16, default="none", editable=False)
     confirmation_email_error = models.TextField(blank=True, editable=False)
     confirmation_emailed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    email_thread_root_id = models.CharField(max_length=255, blank=True, editable=False)
+    email_thread_last_message_id = models.CharField(max_length=255, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -289,6 +291,31 @@ class TicketMessage(models.Model):
 
     def __str__(self):
         return f"{self.ticket.number}: {self.author_name}"
+
+
+class TicketReadState(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="helpdesk_ticket_read_states",
+        on_delete=models.CASCADE,
+    )
+    ticket = models.ForeignKey(
+        Ticket,
+        related_name="read_states",
+        on_delete=models.CASCADE,
+    )
+    last_read_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "ticket"],
+                name="unique_helpdesk_ticket_read_state",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.user}: {self.ticket.number} read at {self.last_read_at}"
 
 
 class ServiceAlert(models.Model):

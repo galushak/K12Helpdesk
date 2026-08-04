@@ -374,6 +374,7 @@ function normalizeTicket(ticket) {
     assignee: ticket.assignee?.name || "Unassigned",
     assigneeEmail: ticket.assignee?.email || "",
     updated: formatTime(ticket.updated_at),
+    unreadMessageCount: Number(ticket.unread_message_count || 0),
     channel: ticket.channel === "portal" ? "Portal" : ticket.channel,
     details: ticket.details,
     deviceType: ticket.device_type,
@@ -1005,6 +1006,7 @@ function ticketMatchesFilter(ticket, useAdvanced = true) {
   const isOpen = !["Resolved", "Closed"].includes(ticket.status);
   let queueMatch = isOpen;
   if (activeFilter === "unassigned") queueMatch = isOpen && ticket.assignee === "Unassigned";
+  if (activeFilter === "messages") queueMatch = isOpen && ticket.unreadMessageCount > 0;
   if (activeFilter === "mine") queueMatch = isOpen && ticket.assignee === CURRENT_TECH;
   if (activeFilter === "attention") queueMatch = isOpen && ["New", "Needs Attention"].includes(ticket.status);
   if (activeFilter === "waiting") queueMatch = ticket.status.startsWith("Waiting");
@@ -1018,6 +1020,7 @@ function ticketMatchesFilter(ticket, useAdvanced = true) {
 function filterLabel(filter) {
   return {
     unassigned: "Unassigned",
+    messages: "New messages",
     mine: "My tickets",
     attention: "Needs attention",
     waiting: "Waiting",
@@ -1039,6 +1042,7 @@ function renderQueueCounts() {
     return matches;
   }).length;
   document.getElementById("count-unassigned").textContent = count("unassigned");
+  document.getElementById("count-messages").textContent = count("messages");
   document.getElementById("count-mine").textContent = count("mine");
   document.getElementById("count-attention").textContent = count("attention");
   document.getElementById("count-waiting").textContent = count("waiting");
@@ -1072,7 +1076,7 @@ function renderTechTicketList() {
           (ticket) => `
             <button class="tech-ticket-row ${selectedTicketId === ticket.id ? "selected" : ""}" type="button" data-tech-ticket="${ticket.id}">
               <span class="ticket-list-primary">
-                <span class="ticket-list-topline"><span class="ticket-number">${ticketNumber(ticket.id)}</span><span class="priority-pill ${ticket.priority.toLowerCase()}">${ticket.priority}</span></span>
+                <span class="ticket-list-topline"><span class="ticket-number">${ticketNumber(ticket.id)}</span><span class="priority-pill ${ticket.priority.toLowerCase()}">${ticket.priority}</span>${ticket.unreadMessageCount ? `<span class="new-message-pill">${ticket.unreadMessageCount === 1 ? "New message" : `${ticket.unreadMessageCount} new`}</span>` : ""}</span>
                 <h3>${escapeHtml(ticket.title)}</h3>
                 <p>${escapeHtml(ticket.requester.name)} · ${escapeHtml(ticket.building)} · ${escapeHtml(ticket.location)}</p>
               </span>
@@ -1089,6 +1093,7 @@ function renderTechTicketList() {
     button.addEventListener("click", async () => {
       selectedTicketId = Number(button.dataset.techTicket);
       await loadTicketDetail(selectedTicketId);
+      renderQueueCounts();
       renderTechTicketList();
       renderTechTicketDetail(selectedTicketId);
       if (window.innerWidth < 801) document.getElementById("tech-ticket-panel").scrollIntoView({ behavior: "smooth" });
@@ -1491,11 +1496,24 @@ async function refreshTechnicianWorkspaceQuietly() {
   const detailPanel = document.getElementById("tech-ticket-detail");
   const userIsEditing = detailPanel?.contains(document.activeElement)
     || Boolean(document.getElementById("tech-reply-text")?.value.trim());
+  const previousUnread = new Map(
+    state.tickets.map((ticket) => [ticket.id, ticket.unreadMessageCount]),
+  );
   await loadTickets();
+  const newMessages = state.tickets.filter(
+    (ticket) => ticket.unreadMessageCount > (previousUnread.get(ticket.id) ?? ticket.unreadMessageCount),
+  );
   renderQueueCounts();
   renderTechTicketList();
+  if (newMessages.length === 1) {
+    showToast(`New message on ${ticketNumber(newMessages[0].id)}.`);
+  } else if (newMessages.length > 1) {
+    showToast(`New messages on ${newMessages.length} tickets.`);
+  }
   if (selectedTicketId && !userIsEditing) {
     await loadTicketDetail(selectedTicketId);
+    renderQueueCounts();
+    renderTechTicketList();
     renderTechTicketDetail(selectedTicketId);
   }
 }

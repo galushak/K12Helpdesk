@@ -25,6 +25,7 @@ from .mailing import (
     mail_configuration_summary,
     mail_is_configured,
     send_assigned_technician_notification,
+    send_new_ticket_notification,
     send_service_alert,
     send_account_verification_code,
     send_ticket_confirmation,
@@ -40,6 +41,7 @@ from .models import (
     Ticket,
     TicketAttachment,
     TicketMessage,
+    TicketReadState,
 )
 from .attachment_utils import (
     MAX_ATTACHMENTS_PER_REQUEST,
@@ -270,6 +272,7 @@ def serialize_ticket(ticket, include_messages=False, include_internal=False):
         "asset_tag": ticket.asset_tag,
         "created_at": ticket.created_at.isoformat(),
         "updated_at": ticket.updated_at.isoformat(),
+        "unread_message_count": getattr(ticket, "unread_message_count", 0),
         "attachments": [
             serialize_attachment(attachment) for attachment in ticket.attachments.all()
         ],
@@ -280,6 +283,49 @@ def serialize_ticket(ticket, include_messages=False, include_internal=False):
             messages = messages.exclude(visibility=TicketMessage.Visibility.INTERNAL)
         data["messages"] = [serialize_message(message) for message in messages]
     return data
+
+
+def annotate_unread_message_counts(tickets, user):
+    ticket_ids = [ticket.id for ticket in tickets]
+    read_at_by_ticket = {
+        state.ticket_id: state.last_read_at
+        for state in TicketReadState.objects.filter(
+            user=user,
+            ticket_id__in=ticket_ids,
+        )
+    }
+    for ticket in tickets:
+        inbound_messages = [
+            message
+            for message in ticket.messages.all()
+            if message.visibility == TicketMessage.Visibility.PUBLIC
+            and message.direction == TicketMessage.Direction.INBOUND
+        ]
+        last_read_at = read_at_by_ticket.get(ticket.id)
+        ticket.unread_message_count = (
+            sum(message.created_at > last_read_at for message in inbound_messages)
+            if last_read_at
+            else max(0, len(inbound_messages) - 1)
+        )
+
+
+def mark_ticket_messages_read(ticket, user):
+    latest_inbound_at = (
+        ticket.messages.filter(
+            visibility=TicketMessage.Visibility.PUBLIC,
+            direction=TicketMessage.Direction.INBOUND,
+        )
+        .order_by("-created_at")
+        .values_list("created_at", flat=True)
+        .first()
+    )
+    if latest_inbound_at:
+        TicketReadState.objects.update_or_create(
+            user=user,
+            ticket=ticket,
+            defaults={"last_read_at": latest_inbound_at},
+        )
+    ticket.unread_message_count = 0
 
 
 @require_http_methods(["GET"])
@@ -839,13 +885,14 @@ def ticket_collection(request):
         if not request.user.is_authenticated:
             return JsonResponse({"error": "authentication_required"}, status=401)
         if is_technician_request(request):
-            tickets = (
+            tickets = list(
                 Ticket.objects.select_related("submitted_by_user")
                 .prefetch_related("messages", "attachments")
                 .all()[:200]
             )
+            annotate_unread_message_counts(tickets, request.user)
         else:
-            tickets = (
+            tickets = list(
                 Ticket.objects.select_related("submitted_by_user")
                 .prefetch_related("messages", "attachments")
                 .filter(
@@ -1028,6 +1075,7 @@ def ticket_collection(request):
     )
     response = serialize_ticket(ticket, include_messages=True)
     response["email_result"] = send_ticket_confirmation(ticket, guest_token)
+    response["technician_alert_result"] = send_new_ticket_notification(ticket)
     if guest_token:
         response["guest_token"] = guest_token
     return JsonResponse(response, status=201)
@@ -1051,6 +1099,8 @@ def ticket_detail(request, ticket_id):
     if access is None:
         return JsonResponse({"error": "ticket_access_denied"}, status=403)
     if request.method == "GET":
+        if access == "technician":
+            mark_ticket_messages_read(ticket, request.user)
         return JsonResponse(
             serialize_ticket(
                 ticket,
@@ -1192,12 +1242,17 @@ def ticket_messages(request, ticket_id):
             if outbound and mail_is_configured()
             else TicketMessage.DeliveryStatus.NOT_APPLICABLE
         )
+        first_technician_reply = outbound and not ticket.messages.filter(
+            visibility=TicketMessage.Visibility.PUBLIC,
+            direction=TicketMessage.Direction.OUTBOUND,
+        ).exists()
     else:
         visibility = TicketMessage.Visibility.PUBLIC
         author_name = ticket.requester_name
         author_email = ticket.requester_email
         direction = TicketMessage.Direction.INBOUND
         delivery_status = TicketMessage.DeliveryStatus.NOT_APPLICABLE
+        first_technician_reply = False
 
     message = TicketMessage.objects.create(
         ticket=ticket,
@@ -1211,17 +1266,15 @@ def ticket_messages(request, ticket_id):
     email_result = None
     technician_notification_result = None
     if access == "technician" and visibility == TicketMessage.Visibility.PUBLIC:
-        ticket.assignee_name = ticket.assignee_name or author_name
-        ticket.assignee_email = ticket.assignee_email or author_email
-        ticket.status = Ticket.Status.IN_PROGRESS
-        ticket.save(
-            update_fields=[
-                "assignee_name",
-                "assignee_email",
-                "status",
-                "updated_at",
-            ]
-        )
+        update_fields = ["updated_at"]
+        if first_technician_reply and not ticket.assignee_email:
+            ticket.assignee_name = author_name
+            ticket.assignee_email = author_email
+            update_fields.extend(["assignee_name", "assignee_email"])
+        if ticket.status != Ticket.Status.IN_PROGRESS:
+            ticket.status = Ticket.Status.IN_PROGRESS
+            update_fields.append("status")
+        ticket.save(update_fields=update_fields)
         email_result = send_ticket_reply(message)
         message.refresh_from_db()
     if access != "technician":
@@ -1229,8 +1282,8 @@ def ticket_messages(request, ticket_id):
         ticket.save(update_fields=["status", "updated_at"])
         technician_notification_result = send_assigned_technician_notification(
             ticket,
-            "Requester replied",
-            f"{ticket.requester_name} added a reply:\n\n{message.body}",
+            "New message",
+            f"{ticket.requester_name} wrote:\n\n{message.body}",
         )
     elif not (access == "technician" and visibility == TicketMessage.Visibility.PUBLIC):
         ticket.save(update_fields=["updated_at"])

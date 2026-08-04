@@ -10,11 +10,15 @@ from django.db import transaction
 from django.utils import timezone
 
 from .attachment_utils import MAX_ATTACHMENTS_PER_REQUEST, save_email_attachment
-from .mailing import send_assigned_technician_notification
+from .mailing import (
+    mail_is_configured,
+    send_assigned_technician_notification,
+    send_ticket_reply,
+)
 from .models import MailConfiguration, Ticket, TicketMessage
 
 
-TICKET_NUMBER_PATTERN = re.compile(r"\[WCSD-(\d+)\]", re.IGNORECASE)
+TICKET_NUMBER_PATTERN = re.compile(r"\bWCSD-(\d+)\b", re.IGNORECASE)
 QUOTED_REPLY_MARKERS = (
     re.compile(r"^On .+wrote:$", re.IGNORECASE),
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}$", re.IGNORECASE),
@@ -61,12 +65,27 @@ def _plain_message_body(message):
 
 
 def _new_reply_text(raw_body):
+    lines = raw_body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     kept_lines = []
-    for raw_line in raw_body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for index, raw_line in enumerate(lines):
         line = raw_line.rstrip()
         stripped = line.strip()
         if stripped.startswith(">"):
             break
+        if stripped.lower().startswith("on "):
+            header_detected = any(
+                re.match(
+                    r"^On .+\bwrote:$",
+                    " ".join(
+                        candidate.strip()
+                        for candidate in lines[index : index + line_count]
+                    ),
+                    re.IGNORECASE,
+                )
+                for line_count in range(1, min(4, len(lines) - index) + 1)
+            )
+            if header_detected:
+                break
         if any(pattern.match(stripped) for pattern in QUOTED_REPLY_MARKERS):
             break
         kept_lines.append(line)
@@ -92,12 +111,18 @@ def import_inbound_reply(raw_message, *, mailbox_uid, folder="INBOX"):
     external_message_id = str(message.get("Message-ID", "")).strip()
     if not external_message_id:
         external_message_id = f"imap:{folder}:{mailbox_uid}"
+    in_reply_to = str(message.get("In-Reply-To", "")).strip()[:255]
+    references = str(message.get("References", "")).split()
 
     with transaction.atomic():
         ticket = Ticket.objects.select_for_update().filter(pk=ticket_id).first()
         if ticket is None:
             return {"status": "ignored", "reason": "ticket_not_found"}
-        if sender_email != ticket.requester_email.strip().lower():
+        requester_reply = sender_email == ticket.requester_email.strip().lower()
+        technician_reply = bool(ticket.assignee_email) and (
+            sender_email == ticket.assignee_email.strip().lower()
+        )
+        if not requester_reply and not technician_reply:
             return {"status": "ignored", "reason": "sender_mismatch"}
         if TicketMessage.objects.filter(external_message_id=external_message_id).exists():
             return {"status": "duplicate", "reason": "already_imported"}
@@ -106,15 +131,25 @@ def import_inbound_reply(raw_message, *, mailbox_uid, folder="INBOX"):
         if not reply_text:
             return {"status": "ignored", "reason": "empty_reply"}
 
+        author_name = ticket.assignee_name if technician_reply else ticket.requester_name
         ticket_message = TicketMessage.objects.create(
             ticket=ticket,
-            author_name=ticket.requester_name,
+            author_name=author_name,
             author_email=sender_email,
             body=reply_text,
             visibility=TicketMessage.Visibility.PUBLIC,
-            direction=TicketMessage.Direction.INBOUND,
-            delivery_status=TicketMessage.DeliveryStatus.NOT_APPLICABLE,
+            direction=(
+                TicketMessage.Direction.OUTBOUND
+                if technician_reply
+                else TicketMessage.Direction.INBOUND
+            ),
+            delivery_status=(
+                TicketMessage.DeliveryStatus.PENDING
+                if technician_reply and mail_is_configured()
+                else TicketMessage.DeliveryStatus.NOT_APPLICABLE
+            ),
             external_message_id=external_message_id,
+            in_reply_to=in_reply_to,
         )
         for attachment_part in list(message.iter_attachments())[:MAX_ATTACHMENTS_PER_REQUEST]:
             filename = attachment_part.get_filename()
@@ -128,23 +163,46 @@ def import_inbound_reply(raw_message, *, mailbox_uid, folder="INBOX"):
                     filename=filename,
                     content_type=attachment_part.get_content_type(),
                     content=content,
-                    uploaded_by_name=ticket.requester_name,
+                    uploaded_by_name=author_name,
                     uploaded_by_email=sender_email,
                 )
             except ValueError:
                 continue
-        ticket.status = Ticket.Status.NEEDS_ATTENTION
-        ticket.save(update_fields=["status", "updated_at"])
-    send_assigned_technician_notification(
-        ticket,
-        "Requester replied by email",
-        f"{ticket.requester_name} replied:\n\n{ticket_message.body}",
-    )
+        update_fields = ["updated_at"]
+        target_status = (
+            Ticket.Status.IN_PROGRESS
+            if technician_reply
+            else Ticket.Status.NEEDS_ATTENTION
+        )
+        if ticket.status != target_status:
+            ticket.status = target_status
+            update_fields.append("status")
+        if requester_reply:
+            if not ticket.email_thread_root_id:
+                ticket.email_thread_root_id = (
+                    references[0]
+                    if references
+                    else in_reply_to or external_message_id
+                )[:255]
+                update_fields.append("email_thread_root_id")
+            ticket.email_thread_last_message_id = external_message_id[:255]
+            update_fields.append("email_thread_last_message_id")
+        ticket.save(update_fields=update_fields)
+    email_result = None
+    if technician_reply:
+        email_result = send_ticket_reply(ticket_message)
+    else:
+        email_result = send_assigned_technician_notification(
+            ticket,
+            "New message",
+            f"{ticket.requester_name} wrote:\n\n{ticket_message.body}",
+        )
     return {
         "status": "imported",
-        "reason": "ticket_reply",
+        "reason": "technician_reply" if technician_reply else "requester_reply",
         "ticket_id": ticket.id,
         "message_id": ticket_message.id,
+        "email_result": email_result,
     }
 
 

@@ -2166,6 +2166,17 @@ input[type="file"] {
   background: var(--blue-100);
 }
 
+.new-message-pill {
+  padding: 4px 7px;
+  border-radius: 999px;
+  color: #fff;
+  background: var(--green-600);
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .priority-pill.p1 {
   color: var(--red-700);
   background: var(--red-100);

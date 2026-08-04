@@ -21,7 +21,11 @@ Inbound reply import requires **Gmail mailbox (app password)** mode. In the same
 2. Keep the IMAP host at `imap.gmail.com`, port `993`, SSL enabled, and folder `INBOX` unless the mailbox uses a different folder.
 3. Save the configuration and watch **Last inbound check** and **Last inbound error**.
 
-The `mail-worker` container polls the mailbox every 30 seconds. Messages are imported only when the subject contains a ticket number and the sender matches that ticket's requester. Duplicate Gmail messages are ignored.
+The `mail-worker` container polls the mailbox every 30 seconds. Messages are imported only when the subject contains a ticket number and the sender matches either the requester or the currently assigned technician. Duplicate Gmail messages are ignored, and quoted Gmail history is removed before the new response is added to the ticket.
+
+Requester-facing ticket emails use standard `Message-ID`, `In-Reply-To`, and `References` headers so confirmations, portal replies, status changes, and email replies remain in the same Gmail conversation. Replies from the requester are imported as inbound messages. Replies from the currently assigned technician are imported as public technician responses and delivered to the requester.
+
+New unassigned tickets alert every active Help Desk Technician, Help Desk Administrator, and global administrator with an email address. If a ticket is already assigned when created, only its assigned technician is notified.
 
 ## Option A: dedicated mailbox app password
 

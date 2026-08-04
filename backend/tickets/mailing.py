@@ -2,15 +2,17 @@ from itertools import islice
 from html import escape
 from urllib.parse import urlencode
 import secrets
-from email.utils import formataddr
+from email.utils import formataddr, make_msgid
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.mail import EmailMessage, EmailMultiAlternatives, get_connection
 from django.db import OperationalError, ProgrammingError
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import MailConfiguration, ServiceAlert, Ticket, TicketMessage
+from .security import HELPDESK_STAFF_GROUPS
 
 
 User = get_user_model()
@@ -110,6 +112,52 @@ def _sender_address(configuration, display_name="WCSD IT Help Desk"):
     return formataddr((safe_name, configuration["from_email"]))
 
 
+def _new_ticket_message_id(ticket, configuration):
+    domain = configuration["from_email"].partition("@")[2] or None
+    return make_msgid(idstring=f"ticket-{ticket.pk}", domain=domain)
+
+
+def _ticket_thread_parent(ticket):
+    if ticket.email_thread_last_message_id:
+        return ticket.email_thread_last_message_id
+    return (
+        ticket.messages.filter(
+            visibility=TicketMessage.Visibility.PUBLIC,
+            direction=TicketMessage.Direction.INBOUND,
+            author_email__iexact=ticket.requester_email,
+        )
+        .exclude(external_message_id="")
+        .order_by("-created_at")
+        .values_list("external_message_id", flat=True)
+        .first()
+        or ""
+    )
+
+
+def _ticket_email_headers(ticket, configuration):
+    message_id = _new_ticket_message_id(ticket, configuration)
+    parent_id = _ticket_thread_parent(ticket)
+    root_id = ticket.email_thread_root_id or parent_id
+    headers = {"Message-ID": message_id}
+    if parent_id:
+        headers["In-Reply-To"] = parent_id
+        references = [value for value in (root_id, parent_id) if value]
+        headers["References"] = " ".join(dict.fromkeys(references))
+    return headers, message_id, parent_id, root_id
+
+
+def _save_ticket_thread_delivery(ticket, message_id, root_id):
+    ticket.email_thread_root_id = root_id or message_id
+    ticket.email_thread_last_message_id = message_id
+    ticket.save(
+        update_fields=[
+            "email_thread_root_id",
+            "email_thread_last_message_id",
+            "updated_at",
+        ]
+    )
+
+
 def send_configuration_test(recipient):
     configuration = effective_mail_configuration()
     if not configuration["enabled"]:
@@ -186,7 +234,11 @@ def send_assigned_technician_notification(ticket, event_label, detail):
         return {"sent": False, "reason": "mail_not_configured"}
 
     view_url = f"{configuration['technician_portal_url'].rstrip('/')}?ticket={ticket.pk}"
-    subject = f"[{ticket.number}] {event_label}: {ticket.title}"
+    subject = (
+        f"New message on ticket {ticket.number}: {ticket.title}"
+        if event_label == "New message"
+        else f"[{ticket.number}] {event_label}: {ticket.title}"
+    )
     body = (
         f"Hello {ticket.assignee_name or 'Technician'},\n\n"
         f"{detail}\n\n"
@@ -229,6 +281,80 @@ def send_assigned_technician_notification(ticket, event_label, detail):
             "error": str(error)[:2000],
         }
     return {"sent": True, "reason": "sent"}
+
+
+def new_ticket_notification_recipients(ticket):
+    if ticket.assignee_email:
+        return [ticket.assignee_email.strip().lower()]
+    return sorted(
+        {
+            email.strip().lower()
+            for email in User.objects.filter(is_active=True)
+            .filter(Q(is_superuser=True) | Q(groups__name__in=HELPDESK_STAFF_GROUPS))
+            .exclude(email="")
+            .values_list("email", flat=True)
+            .distinct()
+            if email and email.strip()
+        }
+    )
+
+
+def send_new_ticket_notification(ticket):
+    recipients = new_ticket_notification_recipients(ticket)
+    if not recipients:
+        return {"sent": False, "reason": "no_technician_recipients", "recipient_count": 0}
+    configuration = effective_mail_configuration()
+    if not configuration["enabled"]:
+        return {"sent": False, "reason": "mail_not_configured", "recipient_count": 0}
+
+    view_url = f"{configuration['technician_portal_url'].rstrip('/')}?ticket={ticket.pk}"
+    subject = f"New ticket {ticket.number} — {ticket.building}"
+    body = (
+        f"{ticket.building} has a new IT ticket.\n\n"
+        f"{ticket.number}: {ticket.title}\n"
+        f"Requester: {ticket.requester_name} ({ticket.requester_email})\n"
+        f"Location: {ticket.building} - {ticket.location}\n"
+        f"Issue type: {ticket.category}\n"
+        f"Priority: {ticket.priority}\n\n"
+        f"{ticket.details or ticket.symptom}\n\n"
+        f"Open ticket: {view_url}\n"
+    )
+    html_body = f"""<!doctype html>
+<html><body style="margin:0;background:#f3f7f6;font-family:Arial,sans-serif;color:#173042">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f7f6;padding:28px 12px">
+    <tr><td align="center"><table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#fff;border:1px solid #d7e3df;border-radius:14px;overflow:hidden">
+      <tr><td style="background:#123c52;padding:20px 28px;color:#fff;font-weight:700;font-size:18px">WCSD IT Help Desk</td></tr>
+      <tr><td style="padding:30px 28px">
+        <div style="color:#08715f;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase">New ticket</div>
+        <h1 style="margin:8px 0 12px;font-size:24px;color:#102d3d">{escape(ticket.number)} — {escape(ticket.building)}</h1>
+        <p style="font-size:17px;line-height:1.5;font-weight:700">{escape(ticket.title)}</p>
+        <p style="font-size:14px;line-height:1.7;color:#405865"><strong>{escape(ticket.requester_name)}</strong> ({escape(ticket.requester_email)})<br>{escape(ticket.building)} — {escape(ticket.location)}<br>{escape(ticket.category)} · Priority {escape(ticket.priority)}</p>
+        <p style="font-size:14px;line-height:1.6;white-space:pre-wrap">{escape(ticket.details or ticket.symptom)}</p>
+        <a href="{escape(view_url, quote=True)}" style="display:inline-block;padding:13px 20px;background:#08715f;color:#fff;text-decoration:none;border-radius:8px;font-weight:700">Open ticket</a>
+      </td></tr>
+    </table></td></tr>
+  </table>
+</body></html>"""
+    try:
+        with _mail_connection(configuration) as connection:
+            email = EmailMultiAlternatives(
+                subject=subject,
+                body=body,
+                from_email=_sender_address(configuration),
+                bcc=recipients,
+                reply_to=[configuration["reply_to_email"]],
+                connection=connection,
+            )
+            email.attach_alternative(html_body, "text/html")
+            email.send(fail_silently=False)
+    except Exception as error:
+        return {
+            "sent": False,
+            "reason": "delivery_failed",
+            "recipient_count": 0,
+            "error": str(error)[:2000],
+        }
+    return {"sent": True, "reason": "sent", "recipient_count": len(recipients)}
 
 
 def _ticket_view_url(ticket, configuration, guest_token=""):
@@ -321,6 +447,7 @@ def send_ticket_confirmation(ticket, guest_token=""):
         view_url,
         configuration["inbound_enabled"],
     )
+    headers, message_id, _, root_id = _ticket_email_headers(ticket, configuration)
     try:
         with _mail_connection(configuration) as connection:
             email = EmailMultiAlternatives(
@@ -330,6 +457,7 @@ def send_ticket_confirmation(ticket, guest_token=""):
                 to=[ticket.requester_email],
                 reply_to=[configuration["reply_to_email"]],
                 connection=connection,
+                headers=headers,
             )
             email.attach_alternative(html_body, "text/html")
             email.send(fail_silently=False)
@@ -348,11 +476,15 @@ def send_ticket_confirmation(ticket, guest_token=""):
     ticket.confirmation_email_status = "sent"
     ticket.confirmation_email_error = ""
     ticket.confirmation_emailed_at = timezone.now()
+    ticket.email_thread_root_id = root_id or message_id
+    ticket.email_thread_last_message_id = message_id
     ticket.save(
         update_fields=[
             "confirmation_email_status",
             "confirmation_email_error",
             "confirmation_emailed_at",
+            "email_thread_root_id",
+            "email_thread_last_message_id",
             "updated_at",
         ]
     )
@@ -505,6 +637,10 @@ def send_ticket_reply(ticket_message):
         view_url,
         configuration["inbound_enabled"],
     )
+    headers, message_id, parent_id, root_id = _ticket_email_headers(
+        ticket,
+        configuration,
+    )
     try:
         with _mail_connection(configuration) as connection:
             email = EmailMultiAlternatives(
@@ -517,6 +653,7 @@ def send_ticket_reply(ticket_message):
                 to=[ticket.requester_email],
                 reply_to=[configuration["reply_to_email"]],
                 connection=connection,
+                headers=headers,
             )
             email.attach_alternative(html_body, "text/html")
             email.send(fail_silently=False)
@@ -528,7 +665,11 @@ def send_ticket_reply(ticket_message):
 
     ticket_message.delivery_status = TicketMessage.DeliveryStatus.SENT
     ticket_message.delivery_error = ""
-    ticket_message.save(update_fields=["delivery_status", "delivery_error"])
+    ticket_message.in_reply_to = parent_id
+    ticket_message.save(
+        update_fields=["delivery_status", "delivery_error", "in_reply_to"]
+    )
+    _save_ticket_thread_delivery(ticket, message_id, root_id)
     return {"sent": True, "reason": "sent"}
 
 
@@ -561,6 +702,10 @@ def send_ticket_status_update(ticket_message):
         view_url,
         configuration["inbound_enabled"],
     )
+    headers, message_id, parent_id, root_id = _ticket_email_headers(
+        ticket,
+        configuration,
+    )
     try:
         with _mail_connection(configuration) as connection:
             email = EmailMultiAlternatives(
@@ -573,6 +718,7 @@ def send_ticket_status_update(ticket_message):
                 to=[ticket.requester_email],
                 reply_to=[configuration["reply_to_email"]],
                 connection=connection,
+                headers=headers,
             )
             email.attach_alternative(html_body, "text/html")
             email.send(fail_silently=False)
@@ -584,5 +730,9 @@ def send_ticket_status_update(ticket_message):
 
     ticket_message.delivery_status = TicketMessage.DeliveryStatus.SENT
     ticket_message.delivery_error = ""
-    ticket_message.save(update_fields=["delivery_status", "delivery_error"])
+    ticket_message.in_reply_to = parent_id
+    ticket_message.save(
+        update_fields=["delivery_status", "delivery_error", "in_reply_to"]
+    )
+    _save_ticket_thread_delivery(ticket, message_id, root_id)
     return {"sent": True, "reason": "sent"}

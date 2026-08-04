@@ -9,7 +9,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .mailing import mail_configuration_summary, send_configuration_test
+from .mailing import (
+    mail_configuration_summary,
+    send_configuration_test,
+    send_new_ticket_notification,
+)
 from .inbound_mail import import_inbound_reply, poll_inbound_mail
 from .models import (
     Building,
@@ -680,6 +684,172 @@ class HelpdeskApiTests(TestCase):
         self.assertIn("https://helpdesk.wcsd.org/#ticket=", mail.outbox[0].body)
         self.assertIn(response.json()["guest_token"], mail.outbox[0].body)
         self.assertIn("View ticket", mail.outbox[0].alternatives[0].content)
+        self.assertEqual(
+            ticket.email_thread_root_id,
+            mail.outbox[0].extra_headers["Message-ID"],
+        )
+        self.assertEqual(
+            ticket.email_thread_last_message_id,
+            mail.outbox[0].extra_headers["Message-ID"],
+        )
+        self.assertNotIn("In-Reply-To", mail.outbox[0].extra_headers)
+
+    @override_settings(
+        TICKET_MAIL_MODE="gmail_smtp",
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST_USER="helpdesk@wcsd.org",
+        EMAIL_HOST_PASSWORD="test-app-password",
+        HELPDESK_FROM_EMAIL="helpdesk@wcsd.org",
+        HELPDESK_REPLY_TO_EMAIL="helpdesk@wcsd.org",
+        PUBLIC_STAFF_PORTAL_URL="https://helpdesk.wcsd.org",
+        PUBLIC_TECHNICIAN_PORTAL_URL="https://tech-helpdesk.wcsd.org",
+    )
+    def test_new_unassigned_ticket_alerts_active_helpdesk_staff(self):
+        first_tech = self.create_technician(
+            email="alex@wcsd.org",
+            first_name="Alex",
+            last_name="Morgan",
+        )
+        self.create_technician(
+            email="casey@wcsd.org",
+            first_name="Casey",
+            last_name="Lee",
+        )
+        administrator = User.objects.create_user(
+            username="helpdesk-admin@wcsd.org",
+            email="helpdesk-admin@wcsd.org",
+            password="Administrator-482!",
+            is_staff=True,
+        )
+        administrator.groups.add(Group.objects.get(name=HELPDESK_ADMIN_GROUP))
+        User.objects.create_superuser(
+            username="global-admin@wcsd.org",
+            email="global-admin@wcsd.org",
+            password="Global-Administrator-482!",
+        )
+        inactive_tech = self.create_technician(email="inactive-tech@wcsd.org")
+        inactive_tech.is_active = False
+        inactive_tech.save(update_fields=["is_active"])
+        reporter = User.objects.create_user(
+            username="reporter@wcsd.org",
+            email="reporter@wcsd.org",
+            password="Reporter-Login-482!",
+        )
+        reporter.groups.add(Group.objects.get(name=HELPDESK_REPORT_VIEWER_GROUP))
+
+        response = self.post_json(
+            "ticket-collection",
+            {
+                "title": "Projector shows no signal",
+                "category": "Classroom Technology",
+                "building": "High School",
+                "location": "Room 214",
+                "requester": {
+                    "name": "Jamie Reed",
+                    "email": "jreed@wcsd.org",
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.json()["technician_alert_result"]["sent"])
+        self.assertEqual(response.json()["technician_alert_result"]["recipient_count"], 4)
+        self.assertEqual(len(mail.outbox), 2)
+        alert = mail.outbox[1]
+        ticket = Ticket.objects.get()
+        self.assertEqual(alert.subject, f"New ticket {ticket.number} — High School")
+        self.assertEqual(
+            alert.bcc,
+            [
+                "alex@wcsd.org",
+                "casey@wcsd.org",
+                "global-admin@wcsd.org",
+                "helpdesk-admin@wcsd.org",
+            ],
+        )
+        self.assertNotIn(first_tech.email, alert.to)
+        self.assertIn("High School has a new IT ticket", alert.body)
+        self.assertIn("Room 214", alert.body)
+        self.assertIn(
+            f"https://tech-helpdesk.wcsd.org?ticket={ticket.id}",
+            alert.body,
+        )
+        self.assertIn("Open ticket", alert.alternatives[0].content)
+
+    @override_settings(
+        TICKET_MAIL_MODE="gmail_smtp",
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST_USER="helpdesk@wcsd.org",
+        EMAIL_HOST_PASSWORD="test-app-password",
+        HELPDESK_FROM_EMAIL="helpdesk@wcsd.org",
+        HELPDESK_REPLY_TO_EMAIL="helpdesk@wcsd.org",
+    )
+    def test_assigned_new_ticket_alerts_only_the_assignee(self):
+        self.create_technician(email="another-tech@wcsd.org")
+        ticket = Ticket.objects.create(
+            title="Projector issue",
+            requester_name="Jamie Reed",
+            requester_email="jreed@wcsd.org",
+            category="Classroom Technology",
+            building="High School",
+            location="Room 214",
+            assignee_name="Alex Morgan",
+            assignee_email="alex@wcsd.org",
+        )
+
+        result = send_new_ticket_notification(ticket)
+
+        self.assertTrue(result["sent"])
+        self.assertEqual(result["recipient_count"], 1)
+        self.assertEqual(mail.outbox[0].bcc, ["alex@wcsd.org"])
+
+    @override_settings(
+        TICKET_MAIL_MODE="gmail_smtp",
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST_USER="helpdesk@wcsd.org",
+        EMAIL_HOST_PASSWORD="test-app-password",
+        HELPDESK_FROM_EMAIL="helpdesk@wcsd.org",
+        HELPDESK_REPLY_TO_EMAIL="helpdesk@wcsd.org",
+        PUBLIC_STAFF_PORTAL_URL="https://helpdesk.wcsd.org",
+    )
+    def test_chat_reply_continues_the_requester_email_thread(self):
+        submission = self.post_json(
+            "ticket-collection",
+            {
+                "title": "Projector shows no signal",
+                "category": "Classroom Technology",
+                "building": "High School",
+                "location": "Room 214",
+                "requester": {
+                    "name": "Jamie Reed",
+                    "email": "jreed@wcsd.org",
+                },
+            },
+        )
+        self.assertEqual(submission.status_code, 201)
+        ticket = Ticket.objects.get()
+        thread_root = mail.outbox[0].extra_headers["Message-ID"]
+        tech = self.create_technician(first_name="Alex", last_name="Morgan")
+        self.client.force_login(tech)
+
+        reply = self.tech_post_json(
+            "ticket-messages",
+            {"body": "I will stop by during second period.", "visibility": "public"},
+            args=[ticket.id],
+        )
+
+        self.assertEqual(reply.status_code, 201)
+        self.assertEqual(len(mail.outbox), 2)
+        reply_email = mail.outbox[1]
+        self.assertEqual(reply_email.extra_headers["In-Reply-To"], thread_root)
+        self.assertEqual(reply_email.extra_headers["References"], thread_root)
+        self.assertNotEqual(reply_email.extra_headers["Message-ID"], thread_root)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.email_thread_root_id, thread_root)
+        self.assertEqual(
+            ticket.email_thread_last_message_id,
+            reply_email.extra_headers["Message-ID"],
+        )
 
     @override_settings(
         TICKET_MAIL_MODE="gmail_smtp",
@@ -732,6 +902,47 @@ class HelpdeskApiTests(TestCase):
         EMAIL_HOST_PASSWORD="test-app-password",
         HELPDESK_FROM_EMAIL="helpdesk@wcsd.org",
         HELPDESK_REPLY_TO_EMAIL="helpdesk@wcsd.org",
+    )
+    def test_only_first_technician_reply_auto_assigns(self):
+        tech = self.create_technician(first_name="Alex", last_name="Morgan")
+        ticket = Ticket.objects.create(
+            title="Projector issue",
+            requester_name="Jamie Reed",
+            requester_email="jreed@wcsd.org",
+            category="Classroom Technology",
+            building="High School",
+            location="Room 214",
+            status=Ticket.Status.WAITING_REQUESTER,
+        )
+        TicketMessage.objects.create(
+            ticket=ticket,
+            author_name="Earlier Technician",
+            author_email="earlier-tech@wcsd.org",
+            body="This was the first technician reply.",
+            visibility=TicketMessage.Visibility.PUBLIC,
+            direction=TicketMessage.Direction.OUTBOUND,
+        )
+        self.client.force_login(tech)
+
+        response = self.tech_post_json(
+            "ticket-messages",
+            {"body": "Here is another update.", "visibility": "public"},
+            args=[ticket.id],
+        )
+
+        self.assertEqual(response.status_code, 201)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.assignee_name, "")
+        self.assertEqual(ticket.assignee_email, "")
+        self.assertEqual(ticket.status, Ticket.Status.IN_PROGRESS)
+
+    @override_settings(
+        TICKET_MAIL_MODE="gmail_smtp",
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST_USER="helpdesk@wcsd.org",
+        EMAIL_HOST_PASSWORD="test-app-password",
+        HELPDESK_FROM_EMAIL="helpdesk@wcsd.org",
+        HELPDESK_REPLY_TO_EMAIL="helpdesk@wcsd.org",
         PUBLIC_TECHNICIAN_PORTAL_URL="https://tech-helpdesk.wcsd.org",
     )
     def test_requester_reply_emails_assigned_technician(self):
@@ -764,13 +975,67 @@ class HelpdeskApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.json()["technician_notification_result"]["sent"])
         self.assertEqual(mail.outbox[0].to, ["alex@wcsd.org"])
-        self.assertIn("Requester replied", mail.outbox[0].subject)
+        self.assertEqual(
+            mail.outbox[0].subject,
+            f"New message on ticket {ticket.number}: {ticket.title}",
+        )
+        self.assertIn("The projector is still blank.", mail.outbox[0].body)
         self.assertIn(
             f"https://tech-helpdesk.wcsd.org?ticket={ticket.id}",
             mail.outbox[0].body,
         )
         ticket.refresh_from_db()
         self.assertEqual(ticket.status, Ticket.Status.NEEDS_ATTENTION)
+
+    def test_technician_unread_count_clears_when_ticket_is_opened(self):
+        tech = self.create_technician(first_name="Alex", last_name="Morgan")
+        ticket = Ticket.objects.create(
+            title="Projector issue",
+            requester_name="Jamie Reed",
+            requester_email="jreed@wcsd.org",
+            category="Classroom Technology",
+            building="High School",
+            location="Room 214",
+        )
+        TicketMessage.objects.create(
+            ticket=ticket,
+            author_name="Jamie Reed",
+            author_email="jreed@wcsd.org",
+            body="The projector is blank.",
+            direction=TicketMessage.Direction.INBOUND,
+        )
+        TicketMessage.objects.create(
+            ticket=ticket,
+            author_name="Jamie Reed",
+            author_email="jreed@wcsd.org",
+            body="It is still blank after restarting.",
+            direction=TicketMessage.Direction.INBOUND,
+        )
+        self.client.force_login(tech)
+
+        queue = self.client.get(
+            reverse("ticket-collection"),
+            HTTP_X_PORTAL_MODE="tech",
+        )
+
+        self.assertEqual(queue.status_code, 200)
+        self.assertEqual(queue.json()["tickets"][0]["unread_message_count"], 1)
+
+        detail = self.client.get(
+            reverse("ticket-detail", args=[ticket.id]),
+            HTTP_X_PORTAL_MODE="tech",
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["unread_message_count"], 0)
+
+        refreshed_queue = self.client.get(
+            reverse("ticket-collection"),
+            HTTP_X_PORTAL_MODE="tech",
+        )
+        self.assertEqual(
+            refreshed_queue.json()["tickets"][0]["unread_message_count"],
+            0,
+        )
 
     @override_settings(
         TICKET_MAIL_MODE="gmail_smtp",
@@ -1007,16 +1272,24 @@ class InboundMailTests(TestCase):
             status=Ticket.Status.WAITING_REQUESTER,
         )
 
-    def reply_bytes(self, sender="Jamie Reed <jreed@wcsd.org>", include_attachment=False):
+    def reply_bytes(
+        self,
+        sender="Jamie Reed <jreed@wcsd.org>",
+        include_attachment=False,
+        body=None,
+    ):
         message = StandardEmailMessage()
         message["Subject"] = f"Re: [{self.ticket.number}] Projector shows no signal"
         message["From"] = sender
         message["To"] = "helpdesk@wcsd.org"
         message["Message-ID"] = "<requester-reply-42@example.test>"
         message.set_content(
-            "It is still happening in second period.\n\n"
-            "On Thu, Jul 30, 2026 at 9:00 AM WCSD IT wrote:\n"
-            "> Please check the projector input.\n"
+            body
+            or (
+                "It is still happening in second period.\n\n"
+                "On Thu, Jul 30, 2026 at 9:00 AM WCSD IT wrote:\n"
+                "> Please check the projector input.\n"
+            )
         )
         if include_attachment:
             message.add_attachment(
@@ -1038,6 +1311,14 @@ class InboundMailTests(TestCase):
         self.assertEqual(reply.visibility, TicketMessage.Visibility.PUBLIC)
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.status, Ticket.Status.NEEDS_ATTENTION)
+        self.assertEqual(
+            self.ticket.email_thread_root_id,
+            "<requester-reply-42@example.test>",
+        )
+        self.assertEqual(
+            self.ticket.email_thread_last_message_id,
+            "<requester-reply-42@example.test>",
+        )
 
         duplicate = import_inbound_reply(self.reply_bytes(), mailbox_uid=42)
         self.assertEqual(duplicate["status"], "duplicate")
@@ -1051,6 +1332,25 @@ class InboundMailTests(TestCase):
 
         self.assertEqual(result, {"status": "ignored", "reason": "sender_mismatch"})
         self.assertFalse(TicketMessage.objects.filter(ticket=self.ticket).exists())
+
+    def test_inbound_reply_removes_wrapped_gmail_quote_header(self):
+        result = import_inbound_reply(
+            self.reply_bytes(
+                body=(
+                    "The issue is fixed now.\n\n"
+                    "On Tue, Aug 4, 2026 at 1:50\u202fPM Karson via WCSD IT Help Desk <\n"
+                    "support@wcsd.org> wrote:\n"
+                    "> Previous help desk message.\n"
+                )
+            ),
+            mailbox_uid=45,
+        )
+
+        self.assertEqual(result["status"], "imported")
+        self.assertEqual(
+            TicketMessage.objects.get(ticket=self.ticket).body,
+            "The issue is fixed now.",
+        )
 
     @override_settings(
         TICKET_MAIL_MODE="gmail_smtp",
@@ -1075,8 +1375,69 @@ class InboundMailTests(TestCase):
         self.assertEqual(attachment.original_name, "projector.png")
         self.assertEqual(attachment.message_id, result["message_id"])
         self.assertEqual(mail.outbox[0].to, ["alex@wcsd.org"])
-        self.assertIn("Requester replied by email", mail.outbox[0].subject)
+        self.assertEqual(
+            mail.outbox[0].subject,
+            f"New message on ticket {self.ticket.number}: {self.ticket.title}",
+        )
         attachment.file.delete(save=False)
+
+    @override_settings(
+        TICKET_MAIL_MODE="gmail_smtp",
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST_USER="helpdesk@wcsd.org",
+        EMAIL_HOST_PASSWORD="test-app-password",
+        HELPDESK_FROM_EMAIL="helpdesk@wcsd.org",
+        HELPDESK_REPLY_TO_EMAIL="helpdesk@wcsd.org",
+        PUBLIC_STAFF_PORTAL_URL="https://helpdesk.wcsd.org",
+    )
+    def test_assigned_technician_can_reply_by_email(self):
+        self.ticket.assignee_name = "Alex Morgan"
+        self.ticket.assignee_email = "alex@wcsd.org"
+        self.ticket.email_thread_root_id = "<request-root@example.test>"
+        self.ticket.email_thread_last_message_id = "<request-latest@example.test>"
+        self.ticket.save(
+            update_fields=[
+                "assignee_name",
+                "assignee_email",
+                "email_thread_root_id",
+                "email_thread_last_message_id",
+                "updated_at",
+            ]
+        )
+
+        result = import_inbound_reply(
+            self.reply_bytes(
+                sender="Alex Morgan <alex@wcsd.org>",
+                body=(
+                    "I will stop by after lunch.\n\n"
+                    "On Tue, Aug 4, 2026 at 2:10 PM WCSD Help Desk <\n"
+                    "helpdesk@wcsd.org> wrote:\n"
+                    "> New message from the requester.\n"
+                ),
+            ),
+            mailbox_uid=46,
+        )
+
+        self.assertEqual(result["status"], "imported")
+        self.assertEqual(result["reason"], "technician_reply")
+        reply = TicketMessage.objects.get(ticket=self.ticket)
+        self.assertEqual(reply.body, "I will stop by after lunch.")
+        self.assertEqual(reply.author_name, "Alex Morgan")
+        self.assertEqual(reply.direction, TicketMessage.Direction.OUTBOUND)
+        self.assertEqual(reply.delivery_status, TicketMessage.DeliveryStatus.SENT)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.status, Ticket.Status.IN_PROGRESS)
+        self.assertEqual(mail.outbox[0].to, ["jreed@wcsd.org"])
+        self.assertIn("I will stop by after lunch.", mail.outbox[0].body)
+        self.assertIn("View ticket:", mail.outbox[0].body)
+        self.assertEqual(
+            mail.outbox[0].extra_headers["In-Reply-To"],
+            "<request-latest@example.test>",
+        )
+        self.assertEqual(
+            mail.outbox[0].extra_headers["References"],
+            "<request-root@example.test> <request-latest@example.test>",
+        )
 
     def test_poll_worker_uses_saved_gmail_configuration(self):
         configuration = MailConfiguration(
