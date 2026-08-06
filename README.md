@@ -1,4 +1,4 @@
-# K12 Help Desk V1.1
+# K12 Help Desk V1.1.1
 
 A self-hosted help desk for K-12 technology teams. The application uses a Django/PostgreSQL backend, three separately exposed portal origins, local accounts, configurable Gmail delivery, and role-based access.
 
@@ -60,6 +60,9 @@ See [docs/GMAIL-SETUP.md](docs/GMAIL-SETUP.md) for Gmail SMTP, Workspace relay, 
 - Set `COOKIE_SECURE=true` when the public portals are HTTPS-only.
 - Keep the technician hostname behind an identity-aware proxy such as Cloudflare Access in addition to application login.
 - The three Nginx origins deliberately expose different API surfaces. Preserve that separation when adding reverse-proxy hostnames.
+- Normal startup never creates sample tickets. Run `python manage.py seed_demo` manually only in disposable demo environments.
+- Portal proxies dynamically re-resolve the web service, and Compose waits for its health check before starting dependent services.
+- Docker JSON logs rotate at 10 MB with five retained files per container.
 - Back up the `postgres_data` and `media_data` Docker volumes.
 
 ## Validation
